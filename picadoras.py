@@ -11,12 +11,15 @@ import streamlit as st
 import plotly.express as px
 import plotly.graph_objects as go
 import numpy as np
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, KeepTogether, Image
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, KeepTogether, Image, Flowable
 from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.styles import ParagraphStyle
 from xml.sax.saxutils import escape
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
 st.set_page_config(page_title="Calidad de picado", layout="wide")
 CULTIVOS = ["Alfalfa", "Ensilado de maíz"]
@@ -27,98 +30,151 @@ REQUERIDAS = ["Organizaciones", "Tipo de cultivo", "Primera cosecha", "Último c
 def numero(x):
     return pd.to_numeric(x.replace({"---": None, "": None, "-": None}), errors="coerce")
 
-def pdf_reporte(org, inicio, fin, datos, cultivos, minimo, registros, df=None, notas=''):
-    buf=io.BytesIO()
-    verde=colors.HexColor('#245b38'); amarillo=colors.HexColor('#E6B839')
-    doc=SimpleDocTemplate(buf,pagesize=(595,842),leftMargin=43,rightMargin=43,topMargin=76,bottomMargin=55)
+class TarjetaKPI(Flowable):
+    def __init__(self,items,width=508):
+        Flowable.__init__(self);self.items=items;self.width=width;self.height=116
+    def draw(self):
+        c=self.canv;w=self.width
+        c.setFillColor(colors.HexColor('#EFF6F0'));c.setStrokeColor(colors.HexColor('#D0E1D3'))
+        c.roundRect(0,0,w,self.height,14,stroke=1,fill=1)
+        n=len(self.items);cols=3
+        for i,(label,valor) in enumerate(self.items):
+            col=i%cols;row=i//cols;x=18+col*(w-30)/cols;y=self.height-31-row*54
+            c.setFillColor(colors.HexColor('#65756A'));c.setFont('Helvetica',8)
+            c.drawString(x,y,str(label)[:31]);c.setFillColor(colors.HexColor('#205735'));c.setFont('Helvetica-Bold',14)
+            c.drawString(x,y-19,str(valor)[:22])
+
+def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas=''):
+    verde=colors.HexColor('#245B38');amarillo=colors.HexColor('#E6B839')
+    buffer=io.BytesIO();doc=SimpleDocTemplate(buffer,pagesize=(595,842),leftMargin=43,rightMargin=43,topMargin=72,bottomMargin=48)
     sty=getSampleStyleSheet()
-    sty.add(ParagraphStyle(name='PicTitle',parent=sty['Title'],fontSize=19,leading=24,textColor=verde,spaceAfter=14))
-    sty.add(ParagraphStyle(name='PicH',parent=sty['Heading2'],fontSize=12,leading=16,textColor=verde,spaceBefore=14,spaceAfter=8))
-    sty.add(ParagraphStyle(name='PicSmall',parent=sty['Normal'],fontSize=8,leading=11))
-    sty.add(ParagraphStyle(name='PicCell',parent=sty['Normal'],fontSize=8,leading=10))
+    sty.add(ParagraphStyle(name='PicTitle',parent=sty['Title'],fontSize=18,leading=22,textColor=verde,spaceAfter=10))
+    sty.add(ParagraphStyle(name='PicH',parent=sty['Heading2'],fontSize=11,leading=14,textColor=verde,spaceBefore=10,spaceAfter=7))
+    sty.add(ParagraphStyle(name='PicSmall',parent=sty['Normal'],fontSize=7.5,leading=10))
+    sty.add(ParagraphStyle(name='PicCell',parent=sty['Normal'],fontSize=7,leading=9))
+    sty.add(ParagraphStyle(name='PicHeadCell',parent=sty['PicCell'],fontName='Helvetica-Bold',textColor=colors.white))
     story=[]
-    def P(txt,style='PicSmall'):return Paragraph(escape(str(txt)),sty[style])
-    def heading(txt):story.append(P(txt,'PicH'))
-    def tabla(rows,widths):
-        headstyle=ParagraphStyle(name='PicHeadCell',parent=sty['PicCell'],textColor=colors.white,fontName='Helvetica-Bold')
-        t=Table([[Paragraph(escape(str(v)),headstyle) if i==0 else P(v,'PicCell') for v in row] for i,row in enumerate(rows)],colWidths=widths,repeatRows=1,hAlign='LEFT')
-        t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),verde),('TEXTCOLOR',(0,0),(-1,0),colors.white),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#F0F5F1')]),('BOTTOMPADDING',(0,0),(-1,-1),7),('TOPPADDING',(0,0),(-1,-1),7),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('LINEBELOW',(0,0),(-1,0),1,amarillo)]))
-        # Header cells need white text (Paragraphs override TableStyle text color)
-        for cell in t._cellvalues[0]:cell.style=ParagraphStyle(name='PdfHeader',parent=sty['PicCell'],textColor=colors.white,fontName='Helvetica-Bold')
-        story.append(t)
-    story.append(P('INFORME DE CALIDAD DE PICADO','PicTitle'))
-    story.append(P(f'Organización: {org}  |  Período: {inicio} al {fin}'))
-    story.append(P(f'Cultivos: {", ".join(cultivos)}  |  Superficie mínima: {minimo:g} ha  |  Mapas: {registros}'))
-    heading('Resumen de campaña')
-    tabla([['Indicador','Resultado']]+[[k,v] for k,v in datos.items()],[330,178])
+    def para(x,est='PicSmall'):return Paragraph(escape(str(x)),sty[est])
+    def h(x):story.append(para(x,'PicH'))
+    def tabla(rows,widths,small=False):
+        data=[[para(x,'PicHeadCell' if j==0 else 'PicCell') for x in row] for j,row in enumerate(rows)]
+        t=Table(data,colWidths=widths,repeatRows=1,hAlign='LEFT')
+        t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),verde),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#F1F6F2')]),('TOPPADDING',(0,0),(-1,-1),5 if small else 7),('BOTTOMPADDING',(0,0),(-1,-1),5 if small else 7),('LEFTPADDING',(0,0),(-1,-1),7),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('LINEBELOW',(0,0),(-1,0),1,amarillo)]))
+        return t
+    def plot_image(fig,width,height):
+        out=io.BytesIO();fig.savefig(out,format='png',dpi=145,bbox_inches='tight',facecolor='white');plt.close(fig);out.seek(0)
+        return Image(out,width=width,height=height)
+    story.append(para('INFORME DE CALIDAD DE PICADO','PicTitle'))
+    story.append(para(f'{org}  |  {inicio} al {fin}'))
+    story.append(Spacer(1,15));h('Resumen general de campaña')
+    story.append(TarjetaKPI(list(datos.items())))
+    story.append(Spacer(1,14))
+    story.append(para(f'Superficie mínima analizada: {minimo:g} ha  |  Mapas incluidos: {registros}'))
     if df is not None and not df.empty:
-        heading('Superficie por cultivo')
-        tot=df.groupby('Tipo de cultivo')['Superficie cosechada'].sum()
-        tabla([['Cultivo','Hectáreas']]+[[k,f'{v:,.1f} ha'] for k,v in tot.items()],[330,178])
+        h('Detalle productivo por cultivo')
+        rows=[['Cultivo','Hectáreas','Materia verde','AutoTrac']]
+        for cultivo,g in df.groupby('Tipo de cultivo'):
+            ha=g['Superficie cosechada'].sum()
+            hum=pd.to_numeric(g['Peso húmedo total'],errors='coerce').sum() if 'Peso húmedo total' in g else float('nan')
+            au=pd.to_numeric(g['AutoTrac™'],errors='coerce').clip(lower=0).fillna(0)
+            pct=100*au.clip(upper=g['Superficie cosechada']).sum()/ha if ha else 0
+            rows.append([cultivo,f'{ha:,.1f} ha',f'{hum:,.1f} t',f'{pct:.1f} %'])
+        story.append(tabla(rows,[166,105,127,110]))
+        story.append(Spacer(1,16))
+        story.append(para('Indicadores calculados sobre los mapas incluidos según los filtros seleccionados. Los promedios de calidad se ponderan por hectáreas con medición.'))
         for cultivo in ['Ensilado de maíz','Alfalfa']:
             d=df[df['Tipo de cultivo'].eq(cultivo)].copy()
             if d.empty:continue
-            story.append(PageBreak())
-            story.append(P('CALIDAD DE '+cultivo.upper(),'PicTitle'))
             reglas=({'Materia seca':(25,'intervalo',35,40,32,43),'Almidón':(25,'min',34,None,30,None),'Fibra detergente neutro':(15,'max',36,None,40,None),'Fibra detergente ácido':(15,'max',21,None,24,None),'Proteína bruta':(10,'min',8,None,7,None),'Ceniza bruta':(10,'max',4.5,None,6,None)} if cultivo=='Ensilado de maíz' else {'Materia seca':(25,'intervalo',35,45,30,50),'Proteína bruta':(30,'min',23,None,20,None),'Fibra detergente neutro':(10,'max',40,None,45,None),'Fibra detergente ácido':(15,'max',30,None,35,None),'Ceniza bruta':(20,'max',10,None,12,None)})
             for c in reglas:
-                if c not in d:d[c]=float('nan')
+                if c not in d:d[c]=np.nan
                 d[c]=pd.to_numeric(d[c],errors='coerce')
             def media(g,c):
                 m=g[c].notna() & g['Superficie cosechada'].gt(0)
-                return float(np.average(g.loc[m,c],weights=g.loc[m,'Superficie cosechada'])) if m.any() else float('nan')
+                return float(np.average(g.loc[m,c],weights=g.loc[m,'Superficie cosechada'])) if m.any() else np.nan
             def estado(v,r):
-                if pd.isna(v):return float('nan')
-                w,t,a,b,c,e=r
-                if t=='intervalo':return 1 if a<=v<=b else (.7 if c<=v<=e else .3)
-                if t=='min':return 1 if v>a else (.7 if v>=c else .3)
+                if pd.isna(v):return np.nan
+                _,tipo,a,b,c,e=r
+                if tipo=='intervalo':return 1 if a<=v<=b else (.7 if c<=v<=e else .3)
+                if tipo=='min':return 1 if v>a else (.7 if v>=c else .3)
                 return 1 if v<a else (.7 if v<=c else .3)
-            heading('Promedios de calidad y objetivos')
-            rows=[['Parámetro','Promedio','Objetivo']]
+            story.append(PageBreak());story.append(para('CALIDAD DE '+cultivo.upper(),'PicTitle'))
+            h('Evolución histórica de componentes')
+            fecha=pd.to_datetime(d['Primera cosecha'],errors='coerce');hist=d.assign(_fecha=fecha).dropna(subset=['_fecha']).copy()
+            if not hist.empty:
+                hist['_periodo']=hist['_fecha'].dt.to_period('M').dt.start_time
+                fig,ax=plt.subplots(figsize=(8.0,2.4))
+                colores=['#286344','#e5aa32','#3a82a3','#8d6cab','#a15c4c','#77935d']
+                for i,c in enumerate(reglas):
+                    puntos=[(f,media(g,c)) for f,g in hist.groupby('_periodo')]
+                    puntos=[(f,v) for f,v in puntos if pd.notna(v)]
+                    if puntos:ax.plot([f for f,v in puntos],[v for f,v in puntos],marker='o',markersize=3,label=c,color=colores[i])
+                ax.set_ylabel('%');ax.grid(alpha=.16);ax.tick_params(labelsize=7)
+                ax.legend(loc='upper center',bbox_to_anchor=(.5,-.16),ncol=3,fontsize=6,frameon=False)
+                fig.tight_layout();story.append(plot_image(fig,492,178))
+            else:story.append(para('No hay fechas válidas para la serie histórica.'))
+            h('Objetivos de calidad y promedio del cliente')
+            nombres=list(reglas);vals=[media(d,c) for c in nombres]
+            techo=max(60,float(np.ceil(max([v for v in vals if pd.notna(v)]+[50])/10)*10))
+            lo=[];hi=[];objetivos=[]
             for c,r in reglas.items():
-                v=media(d,c); _,tipo,a,b,_,_=r
-                objetivo=f'{a}-{b} %' if tipo=='intervalo' else (f'> {a} %' if tipo=='min' else f'< {a} %')
-                rows.append([c,f'{v:.1f} %' if pd.notna(v) else 'Sin datos',objetivo])
-            tabla(rows,[245,105,158])
+                _,tipo,a,b,_,_=r
+                if tipo=='intervalo':lo.append(a);hi.append(b);objetivos.append(f'{a}-{b}%')
+                elif tipo=='min':lo.append(a);hi.append(techo);objetivos.append(f'>{a}%')
+                else:lo.append(0);hi.append(a);objetivos.append(f'<{a}%')
+            angles=np.linspace(0,2*np.pi,len(nombres),endpoint=False)
+            angles=np.r_[angles,angles[0]]
+            fig=plt.figure(figsize=(5.3,4.0));ax=fig.add_subplot(111,polar=True)
+            ax.set_theta_offset(np.pi/2);ax.set_theta_direction(-1)
+            ax.fill_between(angles,np.r_[lo,lo[0]],np.r_[hi,hi[0]],color='#3d9963',alpha=.24,label='Rango objetivo')
+            ax.plot(angles,np.r_[lo,lo[0]],color='#33865c',linewidth=.9)
+            ax.plot(angles,np.r_[hi,hi[0]],color='#33865c',linewidth=.9)
+            actual=np.array([float(v) if pd.notna(v) else np.nan for v in vals]);ax.plot(angles,np.r_[actual,actual[0]],color='#d59b24',linewidth=2,linestyle='--',marker='o',markersize=3,label='Promedio actual')
+            ax.set_xticks(angles[:-1]);ax.set_xticklabels([{'Fibra detergente neutro':'FDN','Fibra detergente ácido':'FDA','Proteína bruta':'Proteína','Ceniza bruta':'Cenizas'}.get(n,n) for n in nombres],fontsize=7)
+            ax.set_ylim(0,techo);ax.tick_params(axis='y',labelsize=6);ax.grid(alpha=.18)
+            fig.legend(loc='lower center',ncol=2,fontsize=7,frameon=False,bbox_to_anchor=(.5,.01));fig.subplots_adjust(left=.12,right=.88,top=.9,bottom=.17)
+            imagen=plot_image(fig,277,225)
+            objetivos_tabla=tabla([['Componente','Objetivo','Actual']]+[[{'Fibra detergente neutro':'FDN','Fibra detergente ácido':'FDA','Proteína bruta':'Proteína','Ceniza bruta':'Cenizas'}.get(n,n),objetivos[i],f'{vals[i]:.1f}%' if pd.notna(vals[i]) else '-'] for i,n in enumerate(nombres)],[93,64,65],small=True)
+            bloque=Table([[imagen,objetivos_tabla]],colWidths=[282,226]);bloque.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'MIDDLE'),('LEFTPADDING',(0,0),(-1,-1),0),('RIGHTPADDING',(0,0),(-1,-1),4)]));story.append(bloque)
+            story.append(para('Zona verde: rangos objetivo. Línea punteada: promedios reales (%). Los límites abiertos se extienden hasta el extremo del eje.'))
             pesos=[]
             for _,row in d.iterrows():
-                valores=[(estado(row[c],r),r[0]) for c,r in reglas.items()]
-                validos=[(v,w) for v,w in valores if pd.notna(v)]
-                pesos.append(100*sum(v*w for v,w in validos)/sum(w for _,w in validos) if validos else float('nan'))
+                validos=[(estado(row[c],r),r[0]) for c,r in reglas.items()]
+                validos=[(v,w) for v,w in validos if pd.notna(v)]
+                pesos.append(100*sum(v*w for v,w in validos)/sum(w for _,w in validos) if validos else np.nan)
             d['Score calidad']=pesos
-            for etiqueta,col in [('Ranking de maquinaria','Nombre de máquina' if 'Nombre de máquina' in d else ('Equipo' if 'Equipo' in d else None)),('Top 10 clientes','Clientes' if 'Clientes' in d else None)]:
-                if not col:continue
-                ranking=[]
+            def ranking(col,limit=None):
+                if col not in d:return []
+                result=[]
                 for nombre,g in d.groupby(col,dropna=True):
                     score=media(g,'Score calidad')
-                    if pd.notna(score):ranking.append((str(nombre),float(g['Superficie cosechada'].sum()),score))
-                ranking.sort(key=lambda x:(-x[2],-x[1]))
-                if etiqueta=='Top 10 clientes':ranking=ranking[:10]
-                heading(etiqueta)
-                if ranking:tabla([['Nombre','Hectáreas','Score']]+[[n,f'{h:,.1f}',f'{sc:.1f}'] for n,h,sc in ranking],[298,105,105])
-                else:story.append(P('Sin registros con calidad medida.'))
-    story.append(PageBreak())
-    story.append(P('CONCLUSIONES Y RECOMENDACIONES','PicTitle'))
-    story.append(P(notas.strip() or 'Sin observaciones adicionales del asesor.'))
-    story.append(Spacer(1,15))
-    story.append(P('Metodología: promedios y rankings ponderados por hectáreas. Score calculado con los parámetros disponibles; rangos orientativos del tablero de referencia.'))
-    def cabecera(canvas,document):
+                    if pd.notna(score):result.append((str(nombre),float(g['Superficie cosechada'].sum()),score))
+                result.sort(key=lambda x:(-x[2],-x[1]));return result[:limit] if limit else result
+            maquinas=ranking('Nombre de máquina' if 'Nombre de máquina' in d else 'Equipo')
+            clientes=ranking('Clientes',10)
+            story.append(PageBreak());story.append(para('RANKINGS DE '+cultivo.upper(),'PicTitle'))
+            story.append(para('Ordenados por score de calidad, ponderado por hectáreas con datos.'))
+            def compact(titulo,datos):
+                filas=[[titulo,'Ha','Score']]+[[n,f'{ha:,.1f}',f'{sc:.1f}'] for n,ha,sc in datos]
+                return tabla(filas,[145,53,50],small=True)
+            doble=Table([[compact('Maquinaria',maquinas),compact('Top 10 clientes',clientes)]],colWidths=[254,254]);doble.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),0),('RIGHTPADDING',(0,0),(-1,-1),6)]));story.append(Spacer(1,15));story.append(doble)
+    def marco(canvas,document):
         canvas.saveState();w,h=document.pagesize
-        canvas.setStrokeColor(amarillo);canvas.setLineWidth(2);canvas.line(43,h-63,w-43,h-63)
-        for nombre,x in [('isg.png',43),('john-deere-logo.png',w-125)]:
+        canvas.setStrokeColor(amarillo);canvas.setLineWidth(2);canvas.line(43,h-61,w-43,h-61)
+        for nombre,x in [('isg.png',43),('john-deere-logo.png',w-127)]:
             path=Path(nombre)
             if path.exists():
                 try:
                     from reportlab.lib.utils import ImageReader
-                    im=ImageReader(str(path));iw,ih=im.getSize();cw=83;ch=min(37,cw*ih/iw)
+                    iw,ih=ImageReader(str(path)).getSize();cw=83;ch=min(36,cw*ih/iw)
                     canvas.drawImage(str(path),x,h-48,width=cw,height=ch,preserveAspectRatio=True,mask='auto')
                 except Exception:pass
-        canvas.setFont('Helvetica',8);canvas.setFillColor(verde)
-        canvas.drawString(43,30,'Calidad de picado | Informe técnico')
-        canvas.drawRightString(w-43,30,f'Página {document.page}')
+        canvas.setFillColor(verde);canvas.setFont('Helvetica',8)
+        canvas.drawString(43,27,'Informe técnico | Calidad de picado')
+        canvas.drawRightString(w-43,27,f'Página {document.page}')
         canvas.restoreState()
-    doc.build(story,onFirstPage=cabecera,onLaterPages=cabecera)
-    return buf.getvalue()
+    doc.build(story,onFirstPage=marco,onLaterPages=marco)
+    return buffer.getvalue()
 
 # Mismo repositorio y esquema de seguimiento que cierre de campaña.
 REPO_OWNER = "suyai-d"
@@ -468,8 +524,7 @@ with tab_alfalfa:
 
 st.subheader('Registros incluidos')
 st.dataframe(filtrado[[c for c in ['Clientes','Granjas','Campos','Tipo de cultivo','Superficie cosechada','AutoTrac™','Peso húmedo total'] if c in filtrado.columns]], hide_index=True, use_container_width=True)
-st.text_area('Conclusiones y recomendaciones para el cliente',key='picado_recomendaciones',height=150,placeholder='Escribí las conclusiones y recomendaciones técnicas que aparecerán en el PDF...')
-reporte = pdf_reporte(org, inicio, fin, indicadores, cultivos, minimo, len(filtrado), filtrado, st.session_state.get('picado_recomendaciones',''))
+reporte = pdf_reporte(org, inicio, fin, indicadores, cultivos, minimo, len(filtrado), filtrado)
 st.divider()
 st.subheader('Generación del informe')
 def registrar_descarga_picado(cliente):
