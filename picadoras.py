@@ -22,7 +22,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from PIL import Image as PILImage
 
-st.set_page_config(page_title="Calidad de picado", layout="wide")
+# Ícono de la pestaña del navegador (favicon)
+icono_pagina = Path("HL 3000.png")
+st.set_page_config(
+    page_title="Calidad de picado",
+    page_icon=str(icono_pagina) if icono_pagina.is_file() else "🚜",
+    layout="wide",
+)
 CULTIVOS = ["Alfalfa", "Ensilado de maíz"]
 CONSTIT = ["Almidón", "Proteína bruta", "Fibra detergente neutro", "Fibra detergente ácido", "Azúcar", "Ceniza bruta"]
 NUMERICAS = ["Superficie cosechada", "AutoTrac™", "Combustible total", "Peso húmedo total"] + CONSTIT + ["Materia seca", "Largo de corte"]
@@ -234,71 +240,22 @@ def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas='')
                     story.append(tabla(filas,widths,small=True))
                 else:story.append(para('No hay lotes con parámetros de calidad medidos.'))
             else:story.append(para('No hay identificadores de lote en el archivo.'))
-    def marco(canvas, document):
-        canvas.saveState()
-        w, h = document.pagesize
-
-        # Línea amarilla del encabezado
-        canvas.setStrokeColor(amarillo)
-        canvas.setLineWidth(2)
-        canvas.line(43, h-61, w-43, h-61)
-
-        # Logos
-        for nombre, x in [
-            ('isg.png', 43),
-            ('john-deere-logo.png', w-127)
-        ]:
-            path = Path(nombre)
-
+    def marco(canvas,document):
+        canvas.saveState();w,h=document.pagesize
+        canvas.setStrokeColor(amarillo);canvas.setLineWidth(2);canvas.line(43,h-61,w-43,h-61)
+        for nombre,x in [('isg.png',43),('john-deere-logo.png',w-127)]:
+            path=Path(nombre)
             if path.exists():
                 try:
                     from reportlab.lib.utils import ImageReader
-
-                    iw, ih = ImageReader(str(path)).getSize()
-                    cw = 83
-                    ch = min(36, cw * ih / iw)
-
-                    # Posición vertical independiente
-                    if nombre == 'john-deere-logo.png':
-                        y = h - 38  # John Deere: 10 puntos más arriba
-                    else:
-                        y = h - 48  # ISG: posición original
-
-                    canvas.drawImage(
-                        str(path),
-                        x,
-                        y,
-                        width=cw,
-                        height=ch,
-                        preserveAspectRatio=True,
-                        mask='auto'
-                    )
-
-                except Exception:
-                    pass
-
-        # Pie de página
-        canvas.setFillColor(verde)
-        canvas.setFont('Helvetica', 8)
-
-        canvas.drawString(
-            43, 27,
-            'Informe técnico | Calidad de picado'
-        )
-
-        canvas.drawRightString(
-            w-43, 27,
-            f'Página {document.page}'
-        )
-
+                    iw,ih=ImageReader(str(path)).getSize();cw=83;ch=min(36,cw*ih/iw)
+                    canvas.drawImage(str(path),x,h-48,width=cw,height=ch,preserveAspectRatio=True,mask='auto')
+                except Exception:pass
+        canvas.setFillColor(verde);canvas.setFont('Helvetica',8)
+        canvas.drawString(43,27,'Informe técnico | Calidad de picado')
+        canvas.drawRightString(w-43,27,f'Página {document.page}')
         canvas.restoreState()
-
-    doc.build(
-        story,
-        onFirstPage=marco,
-        onLaterPages=marco
-    )
-
+    doc.build(story,onFirstPage=marco,onLaterPages=marco)
     return buffer.getvalue()
 
 # Mismo repositorio y esquema de seguimiento que cierre de campaña.
@@ -361,7 +318,16 @@ if not st.session_state.picado_autenticado:
             st.error(f"No se pudo validar o registrar el ingreso: {error}")
     st.stop()
 
-st.title('🌽 Informe de calidad de picado')
+# Encabezado de la aplicación con el logo de la picadora
+logo_picadora = Path("picadora.png")
+if logo_picadora.is_file():
+    col_logo, col_titulo = st.columns([1, 10], vertical_alignment="center")
+    with col_logo:
+        st.image(str(logo_picadora), use_container_width=True)
+    with col_titulo:
+        st.title("Informe de calidad de picado")
+else:
+    st.title("🚜 Informe de calidad de picado")
 st.caption('Alfalfa y ensilado de maíz | Reporte para clientes')
 with st.sidebar:
     asesor = st.session_state.picado_usuario
