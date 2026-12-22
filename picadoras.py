@@ -321,9 +321,9 @@ if not st.session_state.picado_autenticado:
 # Encabezado de la aplicación con el logo de la picadora
 logo_picadora = Path("picadora.png")
 if logo_picadora.is_file():
-    col_logo, col_titulo = st.columns([1, 10], vertical_alignment="center")
+    col_logo, col_titulo = st.columns([1, 12], vertical_alignment="center")
     with col_logo:
-        st.image(str("picadora.png"), use_container_width=True)
+        st.image(str("Picadora.png"), use_container_width=True)
     with col_titulo:
         st.title("Informe de calidad de picado")
 else:
