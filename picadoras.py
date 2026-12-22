@@ -199,14 +199,7 @@ else:
 
 # ===== Calidad de ensilado de maíz =====
 st.divider()
-st.header('🌽 Calidad de forraje: ensilado de maíz')
-maiz = filtrado[filtrado['Tipo de cultivo'].eq('Ensilado de maíz')].copy()
-PARAMS = {'Materia seca':(25, 'intervalo',35,40,32,43),
-          'Almidón':(25,'min',34,None,30,None),
-          'Fibra detergente neutro':(15,'max',36,None,40,None),
-          'Fibra detergente ácido':(15,'max',21,None,24,None),
-          'Proteína bruta':(10,'min',8,None,7,None),
-          'Ceniza bruta':(10,'max',4.5,None,6,None)}
+st.header('Calidad por cultivo')
 def estado_calidad(valor, regla):
     if pd.isna(valor): return np.nan
     _,tipo,a,b,c,d=regla
@@ -217,85 +210,170 @@ def estado_calidad(valor, regla):
 def media_ponderada(grupo, columna):
     valido=grupo[columna].notna() & grupo['Superficie cosechada'].gt(0)
     return np.average(grupo.loc[valido,columna],weights=grupo.loc[valido,'Superficie cosechada']) if valido.any() else np.nan
-if maiz.empty:
-    st.info('No hay registros de ensilado de maíz con los filtros actuales.')
-else:
-    for campo in PARAMS:
-        if campo not in maiz.columns: maiz[campo]=np.nan
-        maiz[campo]=pd.to_numeric(maiz[campo],errors='coerce')
-        maiz['_p_'+campo] = maiz[campo].map(lambda v: estado_calidad(v,PARAMS[campo]))
-    puntajes=[('_p_'+k,w) for k,(w,*_) in PARAMS.items()]
-    numerador=sum(maiz[k].fillna(0)*w for k,w in puntajes)
-    denominador=sum(maiz[k].notna()*w for k,w in puntajes)
-    maiz['Score calidad'] = (100*numerador/denominador.replace(0,np.nan)).round(1)
-    maiz['Nivel'] = np.select([maiz['Score calidad']>=75,maiz['Score calidad']>=55],['Alta','Moderada'],default='Crítica')
-    maiz.loc[maiz['Score calidad'].isna(),'Nivel']='Sin datos'
-    st.caption('Promedios y rankings ponderados por hectáreas con medición. El score considera solo parámetros disponibles: MS 25%, almidón 25%, FDN 15%, FDA 15%, proteína 10% y cenizas 10%. Rangos orientativos configurables en el código, no una evaluación de laboratorio certificada.')
-    trio=st.columns(3)
-    for col,campo in zip(trio,['Materia seca','Almidón','Proteína bruta']):
-        val=media_ponderada(maiz,campo)
-        col.metric(campo, f'{val:.1f} %' if pd.notna(val) else 'Sin datos')
-    st.subheader('Evolución de materia seca, almidón y proteína')
-    calidad_hist=maiz.dropna(subset=['Primera cosecha']).copy()
-    if not calidad_hist.empty:
-        calidad_hist['Período']=(calidad_hist['Primera cosecha'].dt.to_period('W').dt.start_time if periodicidad=='Semanal' else calidad_hist['Primera cosecha'].dt.to_period('M').dt.start_time)
-        puntos=[]
-        for fecha,g in calidad_hist.groupby('Período'):
-            for parametro in ['Materia seca','Almidón','Proteína bruta']:
-                puntos.append({'Período':fecha,'Parámetro':parametro,'Promedio (%)':media_ponderada(g,parametro)})
-        fig=px.line(pd.DataFrame(puntos),x='Período',y='Promedio (%)',color='Parámetro',markers=True)
-        st.plotly_chart(fig,use_container_width=True)
-    st.subheader('Resumen de calidad de forraje y rangos objetivo')
-    etiquetas=list(PARAMS)
-    valores=[media_ponderada(maiz,k) for k in etiquetas]
-    metas=['35–40 %','>34 %','<36 %','<21 %','>8 %','<4,5 %']
-    # Radar normalizado a cumplimiento 0-100 para que las unidades y direcciones sean comparables.
-    cumplimiento=[100*(estado_calidad(v,PARAMS[k]) if pd.notna(v) else 0) for k,v in zip(etiquetas,valores)]
-    radar=go.Figure()
-    radar.add_trace(go.Scatterpolar(r=cumplimiento+[cumplimiento[0]],theta=etiquetas+[etiquetas[0]],fill='toself',name='Cumplimiento'))
-    radar.add_trace(go.Scatterpolar(r=[100]*7,theta=etiquetas+[etiquetas[0]],mode='lines',name='Objetivo',line=dict(dash='dash',color='#33865c')))
-    radar.update_layout(polar=dict(radialaxis=dict(range=[0,105],visible=True)),height=430)
-    izquierda,derecha=st.columns([2,1])
-    with izquierda: st.plotly_chart(radar,use_container_width=True)
-    with derecha:
-        st.markdown('**Valores medidos y objetivos**')
-        st.dataframe(pd.DataFrame({'Parámetro':etiquetas,'Promedio (%)':[round(v,2) if pd.notna(v) else None for v in valores],'Objetivo':metas}),hide_index=True,use_container_width=True)
-    st.subheader('Relación entre materia seca y almidón')
-    disp=maiz.dropna(subset=['Materia seca','Almidón'])
-    if not disp.empty:
-        hover=[c for c in ['Clientes','Campos',maquina_col] if c and c in disp.columns]
-        fig=px.scatter(disp,x='Materia seca',y='Almidón',size='Superficie cosechada',color='Score calidad',hover_data=hover,color_continuous_scale='RdYlGn',labels={'Materia seca':'Materia seca (%)','Almidón':'Almidón (%)'})
-        fig.add_vrect(x0=35,x1=40,fillcolor='green',opacity=.08,line_width=0)
-        fig.add_hline(y=34,line_dash='dash',line_color='green')
-        st.plotly_chart(fig,use_container_width=True)
-    else: st.info('Sin pares de materia seca y almidón medidos.')
-    def ranking(grupo_col):
-        if not grupo_col or grupo_col not in maiz.columns: return pd.DataFrame()
-        filas=[]
-        for nombre,g in maiz.groupby(grupo_col,dropna=True):
-            val=media_ponderada(g,'Score calidad')
-            filas.append({'Nombre':nombre,'Hectáreas':g['Superficie cosechada'].sum(),'Score calidad':val,'Mapas':len(g)})
-        return pd.DataFrame(filas).dropna(subset=['Score calidad']).sort_values(['Score calidad','Hectáreas'],ascending=[False,False]).round(2)
-    a,b=st.columns(2)
-    with a:
-        st.subheader('Ranking de equipos')
-        st.dataframe(ranking(maquina_col),hide_index=True,use_container_width=True)
-    with b:
-        st.subheader('Ranking de clientes')
-        st.dataframe(ranking('Clientes'),hide_index=True,use_container_width=True)
-    st.subheader('Ranking de campos por calidad de forraje')
-    claves=[c for c in ['Clientes','Granjas','Campos'] if c in maiz.columns]
-    if claves:
-        filas=[]
-        for nombre,g in maiz.groupby(claves,dropna=False):
-            nombre=nombre if isinstance(nombre,tuple) else (nombre,)
-            fila=dict(zip(claves,nombre))
-            fila['Hectáreas']=g['Superficie cosechada'].sum()
-            for c in ['Score calidad']+list(PARAMS)+(['Largo de corte'] if 'Largo de corte' in g else []): fila[c]=media_ponderada(g,c)
-            filas.append(fila)
-        tabla_campos=pd.DataFrame(filas).dropna(subset=['Score calidad']).sort_values('Score calidad',ascending=False)
-        st.dataframe(tabla_campos.round(2),hide_index=True,use_container_width=True)
-    else: st.info('No se encontraron identificadores de campos.')
+tab_maiz, tab_alfalfa = st.tabs(['🌽 Ensilado de maíz', '🌱 Alfalfa'])
+with tab_maiz:
+    st.header('Calidad de forraje: ensilado de maíz')
+    maiz = filtrado[filtrado['Tipo de cultivo'].eq('Ensilado de maíz')].copy()
+    PARAMS = {'Materia seca':(25, 'intervalo',35,40,32,43),
+              'Almidón':(25,'min',34,None,30,None),
+              'Fibra detergente neutro':(15,'max',36,None,40,None),
+              'Fibra detergente ácido':(15,'max',21,None,24,None),
+              'Proteína bruta':(10,'min',8,None,7,None),
+              'Ceniza bruta':(10,'max',4.5,None,6,None)}
+    if maiz.empty:
+        st.info('No hay registros de ensilado de maíz con los filtros actuales.')
+    else:
+        for campo in PARAMS:
+            if campo not in maiz.columns: maiz[campo]=np.nan
+            maiz[campo]=pd.to_numeric(maiz[campo],errors='coerce')
+            maiz['_p_'+campo] = maiz[campo].map(lambda v: estado_calidad(v,PARAMS[campo]))
+        puntajes=[('_p_'+k,w) for k,(w,*_) in PARAMS.items()]
+        numerador=sum(maiz[k].fillna(0)*w for k,w in puntajes)
+        denominador=sum(maiz[k].notna()*w for k,w in puntajes)
+        maiz['Score calidad'] = (100*numerador/denominador.replace(0,np.nan)).round(1)
+        maiz['Nivel'] = np.select([maiz['Score calidad']>=75,maiz['Score calidad']>=55],['Alta','Moderada'],default='Crítica')
+        maiz.loc[maiz['Score calidad'].isna(),'Nivel']='Sin datos'
+        st.caption('Promedios y rankings ponderados por hectáreas con medición. El score considera solo parámetros disponibles: MS 25%, almidón 25%, FDN 15%, FDA 15%, proteína 10% y cenizas 10%. Rangos orientativos configurables en el código, no una evaluación de laboratorio certificada.')
+        trio=st.columns(3)
+        for col,campo in zip(trio,['Materia seca','Almidón','Proteína bruta']):
+            val=media_ponderada(maiz,campo)
+            col.metric(campo, f'{val:.1f} %' if pd.notna(val) else 'Sin datos')
+        st.subheader('Evolución de materia seca, almidón y proteína')
+        calidad_hist=maiz.dropna(subset=['Primera cosecha']).copy()
+        if not calidad_hist.empty:
+            calidad_hist['Período']=(calidad_hist['Primera cosecha'].dt.to_period('W').dt.start_time if periodicidad=='Semanal' else calidad_hist['Primera cosecha'].dt.to_period('M').dt.start_time)
+            puntos=[]
+            for fecha,g in calidad_hist.groupby('Período'):
+                for parametro in ['Materia seca','Almidón','Proteína bruta']:
+                    puntos.append({'Período':fecha,'Parámetro':parametro,'Promedio (%)':media_ponderada(g,parametro)})
+            fig=px.line(pd.DataFrame(puntos),x='Período',y='Promedio (%)',color='Parámetro',markers=True)
+            st.plotly_chart(fig,use_container_width=True)
+        st.subheader('Resumen de calidad de forraje y rangos objetivo')
+        etiquetas=list(PARAMS)
+        valores=[media_ponderada(maiz,k) for k in etiquetas]
+        metas=['35–40 %','>34 %','<36 %','<21 %','>8 %','<4,5 %']
+        # Radar normalizado a cumplimiento 0-100 para que las unidades y direcciones sean comparables.
+        cumplimiento=[100*(estado_calidad(v,PARAMS[k]) if pd.notna(v) else 0) for k,v in zip(etiquetas,valores)]
+        radar=go.Figure()
+        radar.add_trace(go.Scatterpolar(r=[100]*7,theta=etiquetas+[etiquetas[0]],fill='toself',name='Zona objetivo',line=dict(color='#33865c'),fillcolor='rgba(51,134,92,0.18)'))
+        radar.add_trace(go.Scatterpolar(r=cumplimiento+[cumplimiento[0]],theta=etiquetas+[etiquetas[0]],mode='lines+markers',name='Promedio actual',line=dict(dash='dash',color='#e6a32c',width=3)))
+        radar.update_layout(polar=dict(radialaxis=dict(range=[0,105],visible=True)),height=430)
+        izquierda,derecha=st.columns([2,1])
+        with izquierda: st.plotly_chart(radar,use_container_width=True)
+        with derecha:
+            st.markdown('**Valores medidos y objetivos**')
+            st.dataframe(pd.DataFrame({'Parámetro':etiquetas,'Promedio (%)':[round(v,2) if pd.notna(v) else None for v in valores],'Objetivo':metas}),hide_index=True,use_container_width=True)
+        st.subheader('Relación entre materia seca y almidón')
+        disp=maiz.dropna(subset=['Materia seca','Almidón'])
+        if not disp.empty:
+            hover=[c for c in ['Clientes','Campos',maquina_col] if c and c in disp.columns]
+            fig=px.scatter(disp,x='Materia seca',y='Almidón',size='Superficie cosechada',color='Score calidad',hover_data=hover,color_continuous_scale='RdYlGn',labels={'Materia seca':'Materia seca (%)','Almidón':'Almidón (%)'})
+            fig.add_vrect(x0=35,x1=40,fillcolor='green',opacity=.08,line_width=0)
+            fig.add_hline(y=34,line_dash='dash',line_color='green')
+            st.plotly_chart(fig,use_container_width=True)
+        else: st.info('Sin pares de materia seca y almidón medidos.')
+        def ranking(grupo_col):
+            if not grupo_col or grupo_col not in maiz.columns: return pd.DataFrame()
+            filas=[]
+            for nombre,g in maiz.groupby(grupo_col,dropna=True):
+                val=media_ponderada(g,'Score calidad')
+                filas.append({'Nombre':nombre,'Hectáreas':g['Superficie cosechada'].sum(),'Score calidad':val,'Mapas':len(g)})
+            return (pd.DataFrame(filas).dropna(subset=['Score calidad']).sort_values(['Score calidad','Hectáreas'],ascending=[False,False]).round(2) if filas else pd.DataFrame(columns=['Nombre','Hectáreas','Score calidad','Mapas']))
+        a,b=st.columns(2)
+        with a:
+            st.subheader('Ranking de equipos')
+            st.dataframe(ranking(maquina_col),hide_index=True,use_container_width=True)
+        with b:
+            st.subheader('Ranking de clientes')
+            st.dataframe(ranking('Clientes'),hide_index=True,use_container_width=True)
+        st.subheader('Ranking de campos por calidad de forraje')
+        claves=[c for c in ['Clientes','Granjas','Campos'] if c in maiz.columns]
+        if claves:
+            filas=[]
+            for nombre,g in maiz.groupby(claves,dropna=False):
+                nombre=nombre if isinstance(nombre,tuple) else (nombre,)
+                fila=dict(zip(claves,nombre))
+                fila['Hectáreas']=g['Superficie cosechada'].sum()
+                for c in ['Score calidad']+list(PARAMS)+(['Largo de corte'] if 'Largo de corte' in g else []): fila[c]=media_ponderada(g,c)
+                filas.append(fila)
+            tabla_campos=pd.DataFrame(filas).dropna(subset=['Score calidad']).sort_values('Score calidad',ascending=False)
+            st.dataframe(tabla_campos.round(2),hide_index=True,use_container_width=True)
+        else: st.info('No se encontraron identificadores de campos.')
+
+with tab_alfalfa:
+    st.header('Calidad de forraje: alfalfa')
+    alfalfa=filtrado[filtrado['Tipo de cultivo'].eq('Alfalfa')].copy()
+    PARAMS_ALF={'Materia seca':(25,'intervalo',35,45,30,50),
+                'Proteína bruta':(30,'min',23,None,20,None),
+                'Fibra detergente neutro':(10,'max',40,None,45,None),
+                'Fibra detergente ácido':(15,'max',30,None,35,None),
+                'Ceniza bruta':(20,'max',10,None,12,None)}
+    if alfalfa.empty:
+        st.info('No hay registros de alfalfa con los filtros actuales.')
+    else:
+        for campo in PARAMS_ALF:
+            if campo not in alfalfa.columns: alfalfa[campo]=np.nan
+            alfalfa[campo]=pd.to_numeric(alfalfa[campo],errors='coerce')
+            alfalfa['_p_'+campo]=alfalfa[campo].map(lambda v:estado_calidad(v,PARAMS_ALF[campo]))
+        pesos=[('_p_'+k,v[0]) for k,v in PARAMS_ALF.items()]
+        num=sum(alfalfa[c].fillna(0)*peso for c,peso in pesos)
+        den=sum(alfalfa[c].notna()*peso for c,peso in pesos)
+        alfalfa['Score calidad']=(100*num/den.replace(0,np.nan)).round(1)
+        st.caption('Score de alfalfa: MS 25%, proteína 30%, FDN 10%, FDA 15%, cenizas 20%. Los parámetros faltantes no se penalizan; promedios ponderados por hectáreas. Objetivos tomados del tablero de referencia.')
+        kpis=st.columns(5)
+        for col,campo in zip(kpis,PARAMS_ALF):
+            val=media_ponderada(alfalfa,campo)
+            col.metric(campo, f'{val:.1f} %' if pd.notna(val) else 'Sin datos')
+        st.subheader('Evolución histórica de calidad de alfalfa')
+        ah=alfalfa.dropna(subset=['Primera cosecha']).copy()
+        if not ah.empty:
+            ah['Período']=(ah['Primera cosecha'].dt.to_period('W').dt.start_time if periodicidad=='Semanal' else ah['Primera cosecha'].dt.to_period('M').dt.start_time)
+            pts=[{'Período':fecha,'Parámetro':campo,'Promedio (%)':media_ponderada(g,campo)} for fecha,g in ah.groupby('Período') for campo in PARAMS_ALF]
+            st.plotly_chart(px.line(pd.DataFrame(pts),x='Período',y='Promedio (%)',color='Parámetro',markers=True),use_container_width=True)
+        st.subheader('Radar de calidad de alfalfa')
+        et=list(PARAMS_ALF); vals=[media_ponderada(alfalfa,k) for k in et]
+        cum=[100*estado_calidad(v,PARAMS_ALF[k]) if pd.notna(v) else 0 for k,v in zip(et,vals)]
+        fig=go.Figure()
+        fig.add_trace(go.Scatterpolar(r=[100]*(len(et)+1),theta=et+[et[0]],fill='toself',name='Zona objetivo',line=dict(color='#33865c'),fillcolor='rgba(51,134,92,0.18)'))
+        fig.add_trace(go.Scatterpolar(r=cum+[cum[0]],theta=et+[et[0]],mode='lines+markers',name='Promedio actual',line=dict(color='#e6a32c',dash='dash',width=3)))
+        fig.update_layout(polar=dict(radialaxis=dict(range=[0,105],visible=True)),height=430)
+        iz,de=st.columns([2,1])
+        with iz: st.plotly_chart(fig,use_container_width=True)
+        with de:
+            st.dataframe(pd.DataFrame({'Parámetro':et,'Promedio (%)':[round(v,2) if pd.notna(v) else None for v in vals],'Objetivo':['35–45 %','>23 %','<40 %','<30 %','<10 %']}),hide_index=True,use_container_width=True)
+        st.caption('El radar representa cumplimiento normalizado: 100 = objetivo alcanzado, 70 = atención, 30 = crítico. La tabla muestra los valores reales.')
+        st.subheader('Relación proteína y FDN')
+        scatter=alfalfa.dropna(subset=['Proteína bruta','Fibra detergente neutro'])
+        if not scatter.empty:
+            fig=px.scatter(scatter,x='Proteína bruta',y='Fibra detergente neutro',size='Superficie cosechada',color='Score calidad',color_continuous_scale='RdYlGn',hover_data=[c for c in ['Clientes','Campos'] if c in scatter.columns])
+            fig.add_vline(x=23,line_dash='dash',line_color='green'); fig.add_hline(y=40,line_dash='dash',line_color='green')
+            st.plotly_chart(fig,use_container_width=True)
+        else: st.info('No hay mediciones simultáneas de proteína y FDN.')
+        def ranking_alf(col):
+            if not col or col not in alfalfa.columns:return pd.DataFrame()
+            filas=[]
+            for nombre,g in alfalfa.groupby(col,dropna=True):
+                filas.append({'Nombre':nombre,'Hectáreas':g['Superficie cosechada'].sum(),'Score calidad':media_ponderada(g,'Score calidad'),'Mapas':len(g)})
+            if not filas:return pd.DataFrame(columns=['Nombre','Hectáreas','Score calidad','Mapas'])
+            return pd.DataFrame(filas).dropna(subset=['Score calidad']).sort_values(['Score calidad','Hectáreas'],ascending=False).round(2)
+        iz,de=st.columns(2)
+        with iz:
+            st.subheader('Ranking de equipos')
+            st.dataframe(ranking_alf(maquina_col),hide_index=True,use_container_width=True)
+        with de:
+            st.subheader('Ranking de clientes')
+            st.dataframe(ranking_alf('Clientes'),hide_index=True,use_container_width=True)
+        st.subheader('Ranking de campos de alfalfa')
+        claves=[c for c in ['Clientes','Granjas','Campos'] if c in alfalfa.columns]
+        if claves:
+            filas=[]
+            for nombre,g in alfalfa.groupby(claves,dropna=False):
+                nom=nombre if isinstance(nombre,tuple) else (nombre,)
+                fila=dict(zip(claves,nom)); fila['Hectáreas']=g['Superficie cosechada'].sum()
+                for c in ['Score calidad']+list(PARAMS_ALF)+(['Largo de corte'] if 'Largo de corte' in g else []):fila[c]=media_ponderada(g,c)
+                filas.append(fila)
+            if filas:
+                st.dataframe(pd.DataFrame(filas).dropna(subset=['Score calidad']).sort_values('Score calidad',ascending=False).round(2),hide_index=True,use_container_width=True)
 
 st.subheader('Registros incluidos')
 st.dataframe(filtrado[[c for c in ['Clientes','Granjas','Campos','Tipo de cultivo','Superficie cosechada','AutoTrac™','Peso húmedo total'] if c in filtrado.columns]], hide_index=True, use_container_width=True)
