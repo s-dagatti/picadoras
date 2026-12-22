@@ -210,6 +210,28 @@ def estado_calidad(valor, regla):
 def media_ponderada(grupo, columna):
     valido=grupo[columna].notna() & grupo['Superficie cosechada'].gt(0)
     return np.average(grupo.loc[valido,columna],weights=grupo.loc[valido,'Superficie cosechada']) if valido.any() else np.nan
+def radar_rangos(parametros, valores, titulo):
+    """Bandas objetivo reales, en %; límites abiertos se extienden hasta el eje."""
+    nombres=list(parametros)
+    # Un eje común en porcentaje evita confundir cumplimiento con valores medidos.
+    max_observado=max([float(v) for v in valores if pd.notna(v)]+[50.0])
+    techo=max(60.0, float(np.ceil(max_observado/10)*10))
+    minimos=[]; maximos=[]
+    for nombre in nombres:
+        _,tipo,a,b,_,_=parametros[nombre]
+        if tipo=='intervalo': bajo,alto=a,b
+        elif tipo=='min': bajo,alto=a,techo
+        else: bajo,alto=0,a
+        minimos.append(float(bajo)); maximos.append(float(alto))
+    # Banda entre los dos contornos: NO es un polígono desde cero.
+    grafico=go.Figure()
+    grafico.add_trace(go.Scatterpolar(r=minimos+[minimos[0]],theta=nombres+[nombres[0]],mode='lines',line=dict(color='#33865c',width=1),name='Límite inferior'))
+    grafico.add_trace(go.Scatterpolar(r=maximos+[maximos[0]],theta=nombres+[nombres[0]],mode='lines',fill='tonext',fillcolor='rgba(51,134,92,0.24)',line=dict(color='#33865c',width=2),name='Rango objetivo'))
+    actuales=[float(v) if pd.notna(v) else None for v in valores]
+    grafico.add_trace(go.Scatterpolar(r=actuales+[actuales[0]],theta=nombres+[nombres[0]],mode='lines+markers',line=dict(color='#e3a52d',dash='dash',width=3),marker=dict(size=7),name='Promedio del cliente',connectgaps=False))
+    grafico.update_layout(title=titulo,polar=dict(radialaxis=dict(range=[0,techo],ticksuffix=' %',visible=True)),height=490,legend=dict(orientation='h',y=-0.12),margin=dict(t=65,b=80))
+    return grafico
+
 tab_maiz, tab_alfalfa = st.tabs(['🌽 Ensilado de maíz', '🌱 Alfalfa'])
 with tab_maiz:
     st.header('Calidad de forraje: ensilado de maíz')
@@ -252,17 +274,13 @@ with tab_maiz:
         etiquetas=list(PARAMS)
         valores=[media_ponderada(maiz,k) for k in etiquetas]
         metas=['35–40 %','>34 %','<36 %','<21 %','>8 %','<4,5 %']
-        # Radar normalizado a cumplimiento 0-100 para que las unidades y direcciones sean comparables.
-        cumplimiento=[100*(estado_calidad(v,PARAMS[k]) if pd.notna(v) else 0) for k,v in zip(etiquetas,valores)]
-        radar=go.Figure()
-        radar.add_trace(go.Scatterpolar(r=[100]*7,theta=etiquetas+[etiquetas[0]],fill='toself',name='Zona objetivo',line=dict(color='#33865c'),fillcolor='rgba(51,134,92,0.18)'))
-        radar.add_trace(go.Scatterpolar(r=cumplimiento+[cumplimiento[0]],theta=etiquetas+[etiquetas[0]],mode='lines+markers',name='Promedio actual',line=dict(dash='dash',color='#e6a32c',width=3)))
-        radar.update_layout(polar=dict(radialaxis=dict(range=[0,105],visible=True)),height=430)
+        radar=radar_rangos(PARAMS,valores,'Maíz: rango objetivo y promedio real')
         izquierda,derecha=st.columns([2,1])
         with izquierda: st.plotly_chart(radar,use_container_width=True)
         with derecha:
             st.markdown('**Valores medidos y objetivos**')
             st.dataframe(pd.DataFrame({'Parámetro':etiquetas,'Promedio (%)':[round(v,2) if pd.notna(v) else None for v in valores],'Objetivo':metas}),hide_index=True,use_container_width=True)
+        st.caption('El área verde muestra los intervalos objetivo reales en porcentaje. En objetivos de un solo límite, la banda se extiende hasta 0 % o el máximo del eje; la línea punteada representa los promedios medidos.')
         st.subheader('Relación entre materia seca y almidón')
         disp=maiz.dropna(subset=['Materia seca','Almidón'])
         if not disp.empty:
@@ -332,16 +350,12 @@ with tab_alfalfa:
             st.plotly_chart(px.line(pd.DataFrame(pts),x='Período',y='Promedio (%)',color='Parámetro',markers=True),use_container_width=True)
         st.subheader('Radar de calidad de alfalfa')
         et=list(PARAMS_ALF); vals=[media_ponderada(alfalfa,k) for k in et]
-        cum=[100*estado_calidad(v,PARAMS_ALF[k]) if pd.notna(v) else 0 for k,v in zip(et,vals)]
-        fig=go.Figure()
-        fig.add_trace(go.Scatterpolar(r=[100]*(len(et)+1),theta=et+[et[0]],fill='toself',name='Zona objetivo',line=dict(color='#33865c'),fillcolor='rgba(51,134,92,0.18)'))
-        fig.add_trace(go.Scatterpolar(r=cum+[cum[0]],theta=et+[et[0]],mode='lines+markers',name='Promedio actual',line=dict(color='#e6a32c',dash='dash',width=3)))
-        fig.update_layout(polar=dict(radialaxis=dict(range=[0,105],visible=True)),height=430)
+        fig=radar_rangos(PARAMS_ALF,vals,'Alfalfa: rango objetivo y promedio real')
         iz,de=st.columns([2,1])
         with iz: st.plotly_chart(fig,use_container_width=True)
         with de:
             st.dataframe(pd.DataFrame({'Parámetro':et,'Promedio (%)':[round(v,2) if pd.notna(v) else None for v in vals],'Objetivo':['35–45 %','>23 %','<40 %','<30 %','<10 %']}),hide_index=True,use_container_width=True)
-        st.caption('El radar representa cumplimiento normalizado: 100 = objetivo alcanzado, 70 = atención, 30 = crítico. La tabla muestra los valores reales.')
+        st.caption('Radar en porcentaje real. El área verde es la banda objetivo entre límites; la línea amarilla punteada es el promedio medido. Los límites abiertos se extienden hasta 0 % o el máximo del eje.')
         st.subheader('Relación proteína y FDN')
         scatter=alfalfa.dropna(subset=['Proteína bruta','Fibra detergente neutro'])
         if not scatter.empty:
