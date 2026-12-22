@@ -20,6 +20,7 @@ from xml.sax.saxutils import escape
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from PIL import Image as PILImage
 
 st.set_page_config(page_title="Calidad de picado", layout="wide")
 CULTIVOS = ["Alfalfa", "Ensilado de maíz"]
@@ -80,8 +81,14 @@ def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas='')
         t=Table(data,colWidths=widths,repeatRows=1,hAlign='LEFT')
         t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),verde),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#F1F6F2')]),('TOPPADDING',(0,0),(-1,-1),5 if small else 7),('BOTTOMPADDING',(0,0),(-1,-1),5 if small else 7),('LEFTPADDING',(0,0),(-1,-1),7),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('LINEBELOW',(0,0),(-1,0),1,amarillo)]))
         return TablaRedondeada(t,sum(widths))
-    def plot_image(fig,width,height):
-        out=io.BytesIO();fig.savefig(out,format='png',dpi=145,bbox_inches='tight',facecolor='white');plt.close(fig);out.seek(0)
+    def plot_image(fig,width,height,cuadrado=False):
+        out=io.BytesIO();fig.savefig(out,format='png',dpi=180,bbox_inches='tight',facecolor='white');plt.close(fig);out.seek(0)
+        if cuadrado:
+            im=PILImage.open(out).convert('RGB')
+            lado=max(im.size)
+            lienzo=PILImage.new('RGB',(lado,lado),'white')
+            lienzo.paste(im,((lado-im.width)//2,(lado-im.height)//2))
+            out=io.BytesIO();lienzo.save(out,format='PNG');out.seek(0)
         return Image(out,width=width,height=height)
     story.append(para('INFORME DE CALIDAD DE PICADO','PicTitle'))
     story.append(para(f'{org}  |  {inicio} al {fin}'))
@@ -174,7 +181,7 @@ def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas='')
             ax.set_xticks(angles[:-1]);ax.set_xticklabels([{'Fibra detergente neutro':'FDN','Fibra detergente ácido':'FDA','Proteína bruta':'Proteína','Ceniza bruta':'Cenizas'}.get(n,n) for n in nombres],fontsize=7)
             ax.set_ylim(0,techo);ax.tick_params(axis='y',labelsize=6);ax.grid(alpha=.18)
             fig.legend(loc='lower center',ncol=2,fontsize=7,frameon=False,bbox_to_anchor=(.5,.01));fig.subplots_adjust(left=.14,right=.86,top=.87,bottom=.15)
-            imagen=plot_image(fig,248,248)
+            imagen=plot_image(fig,248,248,cuadrado=True)
             objetivos_tabla=tabla([['Componente','Objetivo','Actual']]+[[{'Fibra detergente neutro':'FDN','Fibra detergente ácido':'FDA','Proteína bruta':'Proteína','Ceniza bruta':'Cenizas'}.get(n,n),objetivos[i],f'{vals[i]:.1f}%' if pd.notna(vals[i]) else '-'] for i,n in enumerate(nombres)],[93,64,65],small=True)
             bloque=Table([[imagen,objetivos_tabla]],colWidths=[270,238]);bloque.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'MIDDLE'),('LEFTPADDING',(0,0),(-1,-1),0),('RIGHTPADDING',(0,0),(-1,-1),4)]));story.append(bloque)
             story.append(para('Zona verde: rangos objetivo. Línea punteada: promedios reales (%). Los límites abiertos se extienden hasta el extremo del eje.'))
@@ -199,6 +206,34 @@ def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas='')
                 filas=[[titulo,'Ha','Score']]+[[n,f'{ha:,.1f}',f'{sc:.1f}'] for n,ha,sc in datos]
                 return tabla(filas,[145,53,50],small=True)
             doble=Table([[compact('Maquinaria',maquinas),compact('Top 10 clientes',clientes)]],colWidths=[254,254]);doble.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),0),('RIGHTPADDING',(0,0),(-1,-1),6)]));story.append(Spacer(1,15));story.append(doble)
+            h('Top 3 de lotes por calidad de forraje')
+            campos=[c for c in ['Clientes','Granjas','Campos'] if c in d.columns]
+            if campos:
+                top=[]
+                for clave,g in d.groupby(campos,dropna=False):
+                    score=media(g,'Score calidad')
+                    if pd.isna(score):continue
+                    clave=clave if isinstance(clave,tuple) else (clave,)
+                    # La clave de campo incluye cliente y granja para no mezclar lotes homónimos.
+                    nombre=' / '.join(str(x) for x in clave if pd.notna(x))
+                    valores=[media(g,c) for c in reglas]
+                    top.append((nombre,g['Superficie cosechada'].sum(),score,valores))
+                top.sort(key=lambda x:(-x[2],-x[1]))
+                top=top[:3]
+                if top:
+                    abrevia={'Materia seca':'MS','Almidón':'Almidón','Proteína bruta':'PB','Fibra detergente neutro':'FDN','Fibra detergente ácido':'FDA','Ceniza bruta':'Cenizas'}
+                    etiquetas=[abrevia[c] for c in reglas]
+                    cab=['Lote','Sup. (ha)','Score']+etiquetas
+                    ancho_lote=127 if len(etiquetas)==6 else 153
+                    resto=(508-ancho_lote-59-45)/len(etiquetas)
+                    widths=[ancho_lote,59,45]+[resto]*len(etiquetas)
+                    filas=[cab]
+                    for nombre,ha,score,vals in top:
+                        filas.append([nombre,f'{ha:,.1f}',f'{score:.1f}']+[f'{v:.1f}%' if pd.notna(v) else '-' for v in vals])
+                    # Compacto, con encabezados abreviados y celdas que ajustan el texto.
+                    story.append(tabla(filas,widths,small=True))
+                else:story.append(para('No hay lotes con parámetros de calidad medidos.'))
+            else:story.append(para('No hay identificadores de lote en el archivo.'))
     def marco(canvas,document):
         canvas.saveState();w,h=document.pagesize
         canvas.setStrokeColor(amarillo);canvas.setLineWidth(2);canvas.line(43,h-61,w-43,h-61)
