@@ -237,7 +237,7 @@ def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas='')
     def marco(canvas,document):
         canvas.saveState();w,h=document.pagesize
         canvas.setStrokeColor(amarillo);canvas.setLineWidth(2);canvas.line(43,h-61,w-43,h-61)
-        for nombre,x in [('isg.png',43),('john-deere-logo.png',w-127)]:
+        for nombre,x in [('isg.png',43),('john-deere-logo.png',w-43)]:
             path=Path(nombre)
             if path.exists():
                 try:
