@@ -44,6 +44,25 @@ class TarjetaKPI(Flowable):
             c.drawString(x,y,str(label)[:31]);c.setFillColor(colors.HexColor('#205735'));c.setFont('Helvetica-Bold',14)
             c.drawString(x,y-19,str(valor)[:22])
 
+class TablaRedondeada(Flowable):
+    def __init__(self,tabla,ancho):
+        Flowable.__init__(self);self.tabla=tabla;self.width=ancho;self.height=0
+    def wrap(self,availWidth,availHeight):
+        _,h=self.tabla.wrap(self.width,availHeight)
+        self.height=h+8
+        return self.width,self.height
+    def draw(self):
+        c=self.canv
+        c.setFillColor(colors.HexColor('#F7FAF7'))
+        c.setStrokeColor(colors.HexColor('#DCE8DE'))
+        c.roundRect(0,0,self.width,self.height,9,stroke=1,fill=1)
+        c.saveState()
+        # Rounded clipping keeps colored table headers inside rounded corners.
+        path=c.beginPath();path.roundRect(0,0,self.width,self.height,9)
+        c.clipPath(path,stroke=0,fill=0)
+        self.tabla.drawOn(c,0,4)
+        c.restoreState()
+
 def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas=''):
     verde=colors.HexColor('#245B38');amarillo=colors.HexColor('#E6B839')
     buffer=io.BytesIO();doc=SimpleDocTemplate(buffer,pagesize=(595,842),leftMargin=43,rightMargin=43,topMargin=72,bottomMargin=48)
@@ -60,7 +79,7 @@ def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas='')
         data=[[para(x,'PicHeadCell' if j==0 else 'PicCell') for x in row] for j,row in enumerate(rows)]
         t=Table(data,colWidths=widths,repeatRows=1,hAlign='LEFT')
         t.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),verde),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#F1F6F2')]),('TOPPADDING',(0,0),(-1,-1),5 if small else 7),('BOTTOMPADDING',(0,0),(-1,-1),5 if small else 7),('LEFTPADDING',(0,0),(-1,-1),7),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('LINEBELOW',(0,0),(-1,0),1,amarillo)]))
-        return t
+        return TablaRedondeada(t,sum(widths))
     def plot_image(fig,width,height):
         out=io.BytesIO();fig.savefig(out,format='png',dpi=145,bbox_inches='tight',facecolor='white');plt.close(fig);out.seek(0)
         return Image(out,width=width,height=height)
@@ -80,6 +99,27 @@ def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas='')
             pct=100*au.clip(upper=g['Superficie cosechada']).sum()/ha if ha else 0
             rows.append([cultivo,f'{ha:,.1f} ha',f'{hum:,.1f} t',f'{pct:.1f} %'])
         story.append(tabla(rows,[166,105,127,110]))
+        h('Superficie cosechada por cultivo: evolución mensual')
+        hs=df.copy()
+        hs['_fecha']=pd.to_datetime(hs['Primera cosecha'],errors='coerce')
+        hs=hs.dropna(subset=['_fecha'])
+        if not hs.empty:
+            hs['_mes']=hs['_fecha'].dt.to_period('M').dt.start_time
+            agrupado=hs.groupby(['_mes','Tipo de cultivo'])['Superficie cosechada'].sum().unstack(fill_value=0)
+            fig,ax=plt.subplots(figsize=(8.0,3.15))
+            eje=np.arange(len(agrupado));base=np.zeros(len(agrupado))
+            for nombre,color in [('Ensilado de maíz','#E5B53D'),('Alfalfa','#33865C')]:
+                if nombre in agrupado:
+                    valores=agrupado[nombre].to_numpy(dtype=float)
+                    ax.bar(eje,valores,bottom=base,label=nombre,color=color,width=.62)
+                    base+=valores
+            ax.set_xticks(eje);ax.set_xticklabels([v.strftime('%m/%Y') for v in agrupado.index],rotation=0,fontsize=8)
+            ax.set_ylabel('Hectáreas (ha)');ax.grid(axis='y',alpha=.18)
+            ax.set_axisbelow(True);ax.spines[['top','right']].set_visible(False)
+            ax.legend(loc='upper center',bbox_to_anchor=(.5,-.16),ncol=2,fontsize=8,frameon=False)
+            fig.tight_layout()
+            story.append(plot_image(fig,492,194))
+        else:story.append(para('No hay fechas válidas para la serie de superficie.'))
         story.append(Spacer(1,16))
         story.append(para('Indicadores calculados sobre los mapas incluidos según los filtros seleccionados. Los promedios de calidad se ponderan por hectáreas con medición.'))
         for cultivo in ['Ensilado de maíz','Alfalfa']:
@@ -111,7 +151,7 @@ def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas='')
                     if puntos:ax.plot([f for f,v in puntos],[v for f,v in puntos],marker='o',markersize=3,label=c,color=colores[i])
                 ax.set_ylabel('%');ax.grid(alpha=.16);ax.tick_params(labelsize=7)
                 ax.legend(loc='upper center',bbox_to_anchor=(.5,-.16),ncol=3,fontsize=6,frameon=False)
-                fig.tight_layout();story.append(plot_image(fig,492,178))
+                fig.tight_layout();story.append(plot_image(fig,492,148))
             else:story.append(para('No hay fechas válidas para la serie histórica.'))
             h('Objetivos de calidad y promedio del cliente')
             nombres=list(reglas);vals=[media(d,c) for c in nombres]
@@ -133,9 +173,9 @@ def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas='')
             ax.set_xticks(angles[:-1]);ax.set_xticklabels([{'Fibra detergente neutro':'FDN','Fibra detergente ácido':'FDA','Proteína bruta':'Proteína','Ceniza bruta':'Cenizas'}.get(n,n) for n in nombres],fontsize=7)
             ax.set_ylim(0,techo);ax.tick_params(axis='y',labelsize=6);ax.grid(alpha=.18)
             fig.legend(loc='lower center',ncol=2,fontsize=7,frameon=False,bbox_to_anchor=(.5,.01));fig.subplots_adjust(left=.12,right=.88,top=.9,bottom=.17)
-            imagen=plot_image(fig,277,225)
+            imagen=plot_image(fig,262,198)
             objetivos_tabla=tabla([['Componente','Objetivo','Actual']]+[[{'Fibra detergente neutro':'FDN','Fibra detergente ácido':'FDA','Proteína bruta':'Proteína','Ceniza bruta':'Cenizas'}.get(n,n),objetivos[i],f'{vals[i]:.1f}%' if pd.notna(vals[i]) else '-'] for i,n in enumerate(nombres)],[93,64,65],small=True)
-            bloque=Table([[imagen,objetivos_tabla]],colWidths=[282,226]);bloque.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'MIDDLE'),('LEFTPADDING',(0,0),(-1,-1),0),('RIGHTPADDING',(0,0),(-1,-1),4)]));story.append(bloque)
+            bloque=Table([[imagen,objetivos_tabla]],colWidths=[277,231]);bloque.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'MIDDLE'),('LEFTPADDING',(0,0),(-1,-1),0),('RIGHTPADDING',(0,0),(-1,-1),4)]));story.append(bloque)
             story.append(para('Zona verde: rangos objetivo. Línea punteada: promedios reales (%). Los límites abiertos se extienden hasta el extremo del eje.'))
             pesos=[]
             for _,row in d.iterrows():
