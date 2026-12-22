@@ -8,6 +8,9 @@ from datetime import datetime
 from pathlib import Path
 import pandas as pd
 import streamlit as st
+import plotly.express as px
+import plotly.graph_objects as go
+import numpy as np
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet
@@ -16,7 +19,7 @@ from reportlab.lib.enums import TA_CENTER
 st.set_page_config(page_title="Calidad de picado", layout="wide")
 CULTIVOS = ["Alfalfa", "Ensilado de maíz"]
 CONSTIT = ["Almidón", "Proteína bruta", "Fibra detergente neutro", "Fibra detergente ácido", "Azúcar", "Ceniza bruta"]
-NUMERICAS = ["Superficie cosechada", "AutoTrac™", "Combustible total", "Peso húmedo total"] + CONSTIT
+NUMERICAS = ["Superficie cosechada", "AutoTrac™", "Combustible total", "Peso húmedo total"] + CONSTIT + ["Materia seca", "Largo de corte"]
 REQUERIDAS = ["Organizaciones", "Tipo de cultivo", "Primera cosecha", "Último cosechado"] + NUMERICAS[:4]
 
 def numero(x):
@@ -164,6 +167,136 @@ st.divider()
 st.subheader('Distribución por cultivo')
 resumen = filtrado.groupby('Tipo de cultivo', as_index=False).agg(**{'Hectáreas':('Superficie cosechada','sum'),'Producción húmeda (t)':('Peso húmedo total','sum'),'Combustible (L)':('Combustible total','sum')})
 st.dataframe(resumen, hide_index=True, use_container_width=True)
+# ===== Evolución de superficie y adopción de AutoTrac =====
+st.divider()
+st.header('Evolución de hectáreas picadas')
+periodicidad = st.radio('Agrupación temporal', ['Semanal', 'Mensual'], horizontal=True)
+hist = filtrado.dropna(subset=['Primera cosecha']).copy()
+if not hist.empty:
+    hist['Período'] = (hist['Primera cosecha'].dt.to_period('W').dt.start_time if periodicidad == 'Semanal' else hist['Primera cosecha'].dt.to_period('M').dt.start_time)
+    serie_ha = hist.groupby(['Período', 'Tipo de cultivo'], as_index=False)['Superficie cosechada'].sum()
+    fig = px.bar(serie_ha, x='Período', y='Superficie cosechada', color='Tipo de cultivo', barmode='stack', labels={'Superficie cosechada':'Hectáreas (ha)'}, color_discrete_map={'Ensilado de maíz':'#e8b83b','Alfalfa':'#33865c'})
+    fig.update_layout(legend_title_text='Cultivo', hovermode='x unified')
+    st.plotly_chart(fig, use_container_width=True)
+else:
+    st.info('No hay fechas válidas para la serie histórica.')
+ha_cultivo = filtrado.groupby('Tipo de cultivo')['Superficie cosechada'].sum()
+c1,c2=st.columns(2)
+c1.metric('🌽 Hectáreas de ensilado de maíz', f"{fmt(ha_cultivo.get('Ensilado de maíz',0))} ha")
+c2.metric('🌱 Hectáreas de alfalfa', f"{fmt(ha_cultivo.get('Alfalfa',0))} ha")
+
+st.subheader('Uso de AutoTrac por máquina y cultivo')
+maquina_col = 'Nombre de máquina' if 'Nombre de máquina' in filtrado.columns else ('Equipo' if 'Equipo' in filtrado.columns else None)
+if maquina_col:
+    maqs = filtrado.copy()
+    maqs[maquina_col] = maqs[maquina_col].fillna('Sin identificar').astype(str)
+    maqs['Ha AutoTrac'] = maqs['AutoTrac™'].clip(lower=0).fillna(0).clip(upper=maqs['Superficie cosechada'])
+    tabla_auto = maqs.groupby([maquina_col,'Tipo de cultivo'],as_index=False).agg(**{'Hectáreas':('Superficie cosechada','sum'),'Ha AutoTrac':('Ha AutoTrac','sum'),'Mapas':('Superficie cosechada','size')})
+    tabla_auto['AutoTrac (%)'] = np.where(tabla_auto['Hectáreas']>0,100*tabla_auto['Ha AutoTrac']/tabla_auto['Hectáreas'],0)
+    st.dataframe(tabla_auto.rename(columns={maquina_col:'Máquina'}).round(2),hide_index=True,use_container_width=True)
+else:
+    st.info('El Excel no incluye una columna de máquina.')
+
+# ===== Calidad de ensilado de maíz =====
+st.divider()
+st.header('🌽 Calidad de forraje: ensilado de maíz')
+maiz = filtrado[filtrado['Tipo de cultivo'].eq('Ensilado de maíz')].copy()
+PARAMS = {'Materia seca':(25, 'intervalo',35,40,32,43),
+          'Almidón':(25,'min',34,None,30,None),
+          'Fibra detergente neutro':(15,'max',36,None,40,None),
+          'Fibra detergente ácido':(15,'max',21,None,24,None),
+          'Proteína bruta':(10,'min',8,None,7,None),
+          'Ceniza bruta':(10,'max',4.5,None,6,None)}
+def estado_calidad(valor, regla):
+    if pd.isna(valor): return np.nan
+    _,tipo,a,b,c,d=regla
+    if tipo=='intervalo':
+        return 1.0 if a<=valor<=b else (0.7 if c<=valor<=d else 0.3)
+    if tipo=='min': return 1.0 if valor>a else (0.7 if valor>=c else 0.3)
+    return 1.0 if valor<a else (0.7 if valor<=c else 0.3)
+def media_ponderada(grupo, columna):
+    valido=grupo[columna].notna() & grupo['Superficie cosechada'].gt(0)
+    return np.average(grupo.loc[valido,columna],weights=grupo.loc[valido,'Superficie cosechada']) if valido.any() else np.nan
+if maiz.empty:
+    st.info('No hay registros de ensilado de maíz con los filtros actuales.')
+else:
+    for campo in PARAMS:
+        if campo not in maiz.columns: maiz[campo]=np.nan
+        maiz[campo]=pd.to_numeric(maiz[campo],errors='coerce')
+        maiz['_p_'+campo] = maiz[campo].map(lambda v: estado_calidad(v,PARAMS[campo]))
+    puntajes=[('_p_'+k,w) for k,(w,*_) in PARAMS.items()]
+    numerador=sum(maiz[k].fillna(0)*w for k,w in puntajes)
+    denominador=sum(maiz[k].notna()*w for k,w in puntajes)
+    maiz['Score calidad'] = (100*numerador/denominador.replace(0,np.nan)).round(1)
+    maiz['Nivel'] = np.select([maiz['Score calidad']>=75,maiz['Score calidad']>=55],['Alta','Moderada'],default='Crítica')
+    maiz.loc[maiz['Score calidad'].isna(),'Nivel']='Sin datos'
+    st.caption('Promedios y rankings ponderados por hectáreas con medición. El score considera solo parámetros disponibles: MS 25%, almidón 25%, FDN 15%, FDA 15%, proteína 10% y cenizas 10%. Rangos orientativos configurables en el código, no una evaluación de laboratorio certificada.')
+    trio=st.columns(3)
+    for col,campo in zip(trio,['Materia seca','Almidón','Proteína bruta']):
+        val=media_ponderada(maiz,campo)
+        col.metric(campo, f'{val:.1f} %' if pd.notna(val) else 'Sin datos')
+    st.subheader('Evolución de materia seca, almidón y proteína')
+    calidad_hist=maiz.dropna(subset=['Primera cosecha']).copy()
+    if not calidad_hist.empty:
+        calidad_hist['Período']=(calidad_hist['Primera cosecha'].dt.to_period('W').dt.start_time if periodicidad=='Semanal' else calidad_hist['Primera cosecha'].dt.to_period('M').dt.start_time)
+        puntos=[]
+        for fecha,g in calidad_hist.groupby('Período'):
+            for parametro in ['Materia seca','Almidón','Proteína bruta']:
+                puntos.append({'Período':fecha,'Parámetro':parametro,'Promedio (%)':media_ponderada(g,parametro)})
+        fig=px.line(pd.DataFrame(puntos),x='Período',y='Promedio (%)',color='Parámetro',markers=True)
+        st.plotly_chart(fig,use_container_width=True)
+    st.subheader('Resumen de calidad de forraje y rangos objetivo')
+    etiquetas=list(PARAMS)
+    valores=[media_ponderada(maiz,k) for k in etiquetas]
+    metas=['35–40 %','>34 %','<36 %','<21 %','>8 %','<4,5 %']
+    # Radar normalizado a cumplimiento 0-100 para que las unidades y direcciones sean comparables.
+    cumplimiento=[100*(estado_calidad(v,PARAMS[k]) if pd.notna(v) else 0) for k,v in zip(etiquetas,valores)]
+    radar=go.Figure()
+    radar.add_trace(go.Scatterpolar(r=cumplimiento+[cumplimiento[0]],theta=etiquetas+[etiquetas[0]],fill='toself',name='Cumplimiento'))
+    radar.add_trace(go.Scatterpolar(r=[100]*7,theta=etiquetas+[etiquetas[0]],mode='lines',name='Objetivo',line=dict(dash='dash',color='#33865c')))
+    radar.update_layout(polar=dict(radialaxis=dict(range=[0,105],visible=True)),height=430)
+    izquierda,derecha=st.columns([2,1])
+    with izquierda: st.plotly_chart(radar,use_container_width=True)
+    with derecha:
+        st.markdown('**Valores medidos y objetivos**')
+        st.dataframe(pd.DataFrame({'Parámetro':etiquetas,'Promedio (%)':[round(v,2) if pd.notna(v) else None for v in valores],'Objetivo':metas}),hide_index=True,use_container_width=True)
+    st.subheader('Relación entre materia seca y almidón')
+    disp=maiz.dropna(subset=['Materia seca','Almidón'])
+    if not disp.empty:
+        hover=[c for c in ['Clientes','Campos',maquina_col] if c and c in disp.columns]
+        fig=px.scatter(disp,x='Materia seca',y='Almidón',size='Superficie cosechada',color='Score calidad',hover_data=hover,color_continuous_scale='RdYlGn',labels={'Materia seca':'Materia seca (%)','Almidón':'Almidón (%)'})
+        fig.add_vrect(x0=35,x1=40,fillcolor='green',opacity=.08,line_width=0)
+        fig.add_hline(y=34,line_dash='dash',line_color='green')
+        st.plotly_chart(fig,use_container_width=True)
+    else: st.info('Sin pares de materia seca y almidón medidos.')
+    def ranking(grupo_col):
+        if not grupo_col or grupo_col not in maiz.columns: return pd.DataFrame()
+        filas=[]
+        for nombre,g in maiz.groupby(grupo_col,dropna=True):
+            val=media_ponderada(g,'Score calidad')
+            filas.append({'Nombre':nombre,'Hectáreas':g['Superficie cosechada'].sum(),'Score calidad':val,'Mapas':len(g)})
+        return pd.DataFrame(filas).dropna(subset=['Score calidad']).sort_values(['Score calidad','Hectáreas'],ascending=[False,False]).round(2)
+    a,b=st.columns(2)
+    with a:
+        st.subheader('Ranking de equipos')
+        st.dataframe(ranking(maquina_col),hide_index=True,use_container_width=True)
+    with b:
+        st.subheader('Ranking de clientes')
+        st.dataframe(ranking('Clientes'),hide_index=True,use_container_width=True)
+    st.subheader('Ranking de campos por calidad de forraje')
+    claves=[c for c in ['Clientes','Granjas','Campos'] if c in maiz.columns]
+    if claves:
+        filas=[]
+        for nombre,g in maiz.groupby(claves,dropna=False):
+            nombre=nombre if isinstance(nombre,tuple) else (nombre,)
+            fila=dict(zip(claves,nombre))
+            fila['Hectáreas']=g['Superficie cosechada'].sum()
+            for c in ['Score calidad']+list(PARAMS)+(['Largo de corte'] if 'Largo de corte' in g else []): fila[c]=media_ponderada(g,c)
+            filas.append(fila)
+        tabla_campos=pd.DataFrame(filas).dropna(subset=['Score calidad']).sort_values('Score calidad',ascending=False)
+        st.dataframe(tabla_campos.round(2),hide_index=True,use_container_width=True)
+    else: st.info('No se encontraron identificadores de campos.')
+
 st.subheader('Registros incluidos')
 st.dataframe(filtrado[[c for c in ['Clientes','Granjas','Campos','Tipo de cultivo','Superficie cosechada','AutoTrac™','Peso húmedo total'] if c in filtrado.columns]], hide_index=True, use_container_width=True)
 reporte = pdf_reporte(org, inicio, fin, indicadores, cultivos, minimo, len(filtrado))
