@@ -240,22 +240,71 @@ def pdf_reporte(org,inicio,fin,datos,cultivos,minimo,registros,df=None,notas='')
                     story.append(tabla(filas,widths,small=True))
                 else:story.append(para('No hay lotes con parámetros de calidad medidos.'))
             else:story.append(para('No hay identificadores de lote en el archivo.'))
-    def marco(canvas,document):
-        canvas.saveState();w,h=document.pagesize
-        canvas.setStrokeColor(amarillo);canvas.setLineWidth(2);canvas.line(43,h-61,w-43,h-61)
-        for nombre,x in [('isg.png',43),('john-deere-logo.png',w-127)]:
-            path=Path(nombre)
+        def marco(canvas, document):
+        canvas.saveState()
+        w, h = document.pagesize
+
+        # Línea amarilla del encabezado
+        canvas.setStrokeColor(amarillo)
+        canvas.setLineWidth(2)
+        canvas.line(43, h-61, w-43, h-61)
+
+        # Logos
+        for nombre, x in [
+            ('isg.png', 43),
+            ('john-deere-logo.png', w-127)
+        ]:
+            path = Path(nombre)
+
             if path.exists():
                 try:
                     from reportlab.lib.utils import ImageReader
-                    iw,ih=ImageReader(str(path)).getSize();cw=83;ch=min(36,cw*ih/iw)
-                    canvas.drawImage(str(path),x,h-48,width=cw,height=ch,preserveAspectRatio=True,mask='auto')
-                except Exception:pass
-        canvas.setFillColor(verde);canvas.setFont('Helvetica',8)
-        canvas.drawString(43,27,'Informe técnico | Calidad de picado')
-        canvas.drawRightString(w-43,27,f'Página {document.page}')
+
+                    iw, ih = ImageReader(str(path)).getSize()
+                    cw = 83
+                    ch = min(36, cw * ih / iw)
+
+                    # Posición vertical independiente
+                    if nombre == 'john-deere-logo.png':
+                        y = h - 38  # John Deere: 10 puntos más arriba
+                    else:
+                        y = h - 48  # ISG: posición original
+
+                    canvas.drawImage(
+                        str(path),
+                        x,
+                        y,
+                        width=cw,
+                        height=ch,
+                        preserveAspectRatio=True,
+                        mask='auto'
+                    )
+
+                except Exception:
+                    pass
+
+        # Pie de página
+        canvas.setFillColor(verde)
+        canvas.setFont('Helvetica', 8)
+
+        canvas.drawString(
+            43, 27,
+            'Informe técnico | Calidad de picado'
+        )
+
+        canvas.drawRightString(
+            w-43, 27,
+            f'Página {document.page}'
+        )
+
         canvas.restoreState()
-    doc.build(story,onFirstPage=marco,onLaterPages=marco)
+
+    doc.build(
+        story,
+        onFirstPage=marco,
+        onLaterPages=marco
+    )
+
     return buffer.getvalue()
 
 # Mismo repositorio y esquema de seguimiento que cierre de campaña.
