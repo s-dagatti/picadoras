@@ -1,6 +1,9 @@
 import io
 import json
 import hashlib
+import requests
+import base64
+from io import StringIO
 from datetime import datetime
 from pathlib import Path
 import pandas as pd
@@ -37,11 +40,71 @@ def pdf_reporte(org, inicio, fin, datos, cultivos, minimo, registros):
     doc.build(contenido)
     return buf.getvalue()
 
+# Mismo repositorio y esquema de seguimiento que cierre de campaña.
+REPO_OWNER = "suyai-d"
+REPO_NAME = "reportes-seguridad-db"
+BRANCH = "main"
+
+def github_headers():
+    token = st.secrets.get("GITHUB_TOKEN", "")
+    if not token:
+        raise RuntimeError("Falta GITHUB_TOKEN en los secrets de Streamlit.")
+    return {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+
+def leer_github(nombre):
+    url = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/contents/{nombre}"
+    r = requests.get(url, headers=github_headers(), params={"ref": BRANCH}, timeout=12)
+    r.raise_for_status()
+    item = r.json()
+    return base64.b64decode(item["content"]).decode("utf-8-sig"), item["sha"], url
+
+def verificar_usuario(usuario):
+    contenido, _, _ = leer_github("usuarios_permitidos.csv")
+    usuarios = pd.read_csv(StringIO(contenido))
+    if "usuarios" not in usuarios.columns:
+        raise RuntimeError("Falta la columna usuarios en usuarios_permitidos.csv")
+    permitidos = usuarios["usuarios"].astype(str).str.strip().str.upper()
+    return usuario.strip().upper() in set(permitidos)
+
+def registrar_evento_github(usuario, accion, cliente="N/A"):
+    # Reintenta con el SHA nuevo si hubo escritura simultánea.
+    for intento in range(3):
+        contenido, sha, url = leer_github("registro_actividad.csv")
+        tabla = pd.read_csv(StringIO(contenido))
+        fila = {"fecha_hora": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "usuario": usuario.strip().upper(), "accion": accion, "cliente": cliente}
+        tabla = pd.concat([tabla, pd.DataFrame([fila])], ignore_index=True)
+        datos = base64.b64encode(tabla.to_csv(index=False).encode("utf-8")).decode("ascii")
+        r = requests.put(url, headers=github_headers(), json={"message": f"Log picado: {accion}", "content": datos, "sha": sha, "branch": BRANCH}, timeout=15)
+        if r.status_code in (200, 201):
+            return True
+        if r.status_code not in (409, 422):
+            r.raise_for_status()
+    raise RuntimeError("Conflicto al actualizar registro_actividad.csv. Volvé a intentar.")
+
+if "picado_autenticado" not in st.session_state:
+    st.session_state.picado_autenticado = False
+if not st.session_state.picado_autenticado:
+    st.title("Acceso al informe de calidad de picado")
+    legajo = st.text_input("Ingresá tu legajo", placeholder="X000000")
+    if st.button("Ingresar al tablero", type="primary"):
+        try:
+            if not verificar_usuario(legajo):
+                st.error("Usuario no autorizado.")
+            else:
+                registrar_evento_github(legajo, "Ingreso al Informe Calidad de Picado")
+                st.session_state.picado_usuario = legajo.strip().upper()
+                st.session_state.picado_autenticado = True
+                st.rerun()
+        except Exception as error:
+            st.error(f"No se pudo validar o registrar el ingreso: {error}")
+    st.stop()
+
 st.title('🌽 Informe de calidad de picado')
 st.caption('Alfalfa y ensilado de maíz | Reporte para clientes')
 with st.sidebar:
-    st.header('Identificación')
-    asesor = st.text_input('Tu usuario X', placeholder='Ingresá tu X')
+    asesor = st.session_state.picado_usuario
+    st.success(f'Usuario: {asesor}')
     st.header('Carga')
     archivo = st.file_uploader('Excel de picado', type=['xlsx'])
 if not asesor.strip():
@@ -106,14 +169,16 @@ st.dataframe(filtrado[[c for c in ['Clientes','Granjas','Campos','Tipo de cultiv
 reporte = pdf_reporte(org, inicio, fin, indicadores, cultivos, minimo, len(filtrado))
 st.divider()
 st.subheader('Generación del informe')
-st.download_button('📄 Descargar informe PDF', reporte, file_name='calidad_picado_'+''.join(ch if ch.isalnum() else '_' for ch in org)+'.pdf', mime='application/pdf')
-st.caption('El registro compartido requiere configurar una conexión persistente. La descarga por sí sola no confirma que el cliente haya recibido el PDF.')
-# Registro local: útil en ejecución local; en Streamlit Cloud el disco puede ser efímero.
-if st.button('Registrar informe generado'):
-    registro = {'fecha_generacion':datetime.now().isoformat(timespec='seconds'),'usuario_x':asesor.strip(),'organizacion':org,'periodo_inicio':inicio,'periodo_fin':fin,'cultivos':cultivos,'min_ha':minimo,'registros':len(filtrado),'indicadores':indicadores,'archivo_sha256':hashlib.sha256(archivo.getvalue()).hexdigest()}
+def registrar_descarga_picado(cliente):
     try:
-        with Path('registro_informes_picado.jsonl').open('a',encoding='utf-8') as f: f.write(json.dumps(registro,ensure_ascii=False)+'\n')
-        st.success('Informe registrado en archivo local registro_informes_picado.jsonl.')
-    except OSError as e:
-        st.error(f'No se pudo registrar: {e}')
+        registrar_evento_github(st.session_state.picado_usuario, "Exportó Reporte Calidad de Picado a PDF", cliente)
+        st.session_state.picado_log_resultado = "✅ Descarga registrada en el tablero de seguimiento."
+    except Exception as error:
+        st.session_state.picado_log_resultado = f"⚠️ PDF disponible, pero no se pudo registrar la descarga: {error}"
 
+if st.session_state.get("picado_log_resultado"):
+    st.info(st.session_state.pop("picado_log_resultado"))
+st.download_button('📄 Descargar informe PDF', reporte,
+    file_name='calidad_picado_'+''.join(ch if ch.isalnum() else '_' for ch in org)+'.pdf',
+    mime='application/pdf', type='primary', on_click=registrar_descarga_picado, args=(org,))
+st.caption('El clic de descarga se registra en el mismo registro_actividad.csv del cierre de campaña. No implica que el PDF haya sido entregado al cliente.')
